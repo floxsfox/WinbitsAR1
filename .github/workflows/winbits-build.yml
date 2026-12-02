@@ -1,0 +1,70 @@
+# Taruh file ini di repo GitHub kamu pada .github/workflows/winbits-build.yml
+# dan upload Winbits.zip ke root repo (sejajar dengan folder .github).
+# Workflow ini mengekstrak ZIP ke folder sementara lalu membangun APK-nya.
+name: Winbits - Build APK dari ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "Winbits*.zip"
+      - ".github/workflows/winbits-build.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ekstrak ZIP ke folder sementara
+        run: |
+          ZIP="$(ls Winbits*.zip 2>/dev/null | head -n1 || true)"
+          if [ -z "$ZIP" ]; then echo "::error::Winbits.zip tidak ditemukan di root repo"; exit 1; fi
+          rm -rf "$RUNNER_TEMP/winbits"
+          mkdir -p "$RUNNER_TEMP/winbits"
+          unzip -q "$ZIP" -d "$RUNNER_TEMP/winbits"
+          S="$(find "$RUNNER_TEMP/winbits" -maxdepth 3 -name settings.gradle.kts | head -n1)"
+          if [ -z "$S" ]; then echo "::error::settings.gradle.kts tidak ada di dalam ZIP"; exit 1; fi
+          echo "PROJ=$(dirname "$S")" >> "$GITHUB_ENV"
+          echo "Project: $(dirname "$S")"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Pasang Rust + target Android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build engine Rust (libwinbits_core.so)
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-$ANDROID_NDK_ROOT}}"
+          if [ ! -d "$NDK" ]; then NDK="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n1)"; fi
+          CLANG="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          test -x "$CLANG" || { echo "::error::NDK clang tidak ditemukan: $CLANG"; exit 1; }
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CLANG"
+          cd "$PROJ/rust"
+          cargo build --release --target aarch64-linux-android
+          mkdir -p "$PROJ/app/src/main/jniLibs/arm64-v8a"
+          cp target/aarch64-linux-android/release/libwinbits_core.so "$PROJ/app/src/main/jniLibs/arm64-v8a/"
+          ls -la "$PROJ/app/src/main/jniLibs/arm64-v8a/"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build APK (Kotlin + Compose)
+        run: |
+          cd "$PROJ"
+          gradle --no-daemon assembleDebug
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp app/build/outputs/apk/debug/*.apk "$GITHUB_WORKSPACE/out/"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Winbits-APK
+          path: out/*.apk
+          
